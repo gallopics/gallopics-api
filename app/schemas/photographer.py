@@ -42,8 +42,8 @@ class PhotoResponse(BaseModel):
     visibility: PhotoVisibility
     tags: list[PhotoTagResponse] = []
     # Watermarked preview and 300px thumbnail; storage keys and originals are never exposed
-    preview_url: str
-    thumbnail_url: str
+    preview_url: Optional[str] = None
+    thumbnail_url: Optional[str] = None
     taken_at: Optional[datetime] = None
     equipe_start_id: Optional[str] = None
     equipe_rider_id: Optional[str] = None

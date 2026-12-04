@@ -63,7 +63,7 @@ def fake_stripe(monkeypatch):
     get_settings.cache_clear()
 
 
-async def _make_photo(db_session, status=PhotoStatus.READY):
+async def _make_photo(db_session, status=PhotoStatus.READY, preview=True):
     photographer_user = User(
         clerk_user_id=f"clerk_pg_{status.value}",
         email=f"pg-{status.value}@example.com",
@@ -85,6 +85,7 @@ async def _make_photo(db_session, status=PhotoStatus.READY):
         event_id=event.id,
         photographer_id=photographer.id,
         storage_key_original="originals/photo.jpg",
+        storage_key_preview="previews/photo.jpg" if preview else None,
         price=10000,
         status=status,
         visibility=PhotoVisibility.PUBLISHED,
@@ -239,6 +240,15 @@ async def test_create_session_rejects_unknown_quality(async_client, db_session, 
 
 async def test_create_session_rejects_unavailable_photo(async_client, db_session, fake_stripe):
     photo = await _make_photo(db_session, status=PhotoStatus.PROCESSING)
+    response = await async_client.post(
+        "/api/v1/checkout/sessions",
+        json={"items": [{"photo_id": str(photo.id), "quality": "web"}], "customer_email": "buyer@example.com"},
+    )
+    assert response.status_code == 400
+
+
+async def test_create_session_rejects_photo_without_preview(async_client, db_session, fake_stripe):
+    photo = await _make_photo(db_session, preview=False)
     response = await async_client.post(
         "/api/v1/checkout/sessions",
         json={"items": [{"photo_id": str(photo.id), "quality": "web"}], "customer_email": "buyer@example.com"},

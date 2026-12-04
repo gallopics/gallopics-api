@@ -12,7 +12,10 @@ settings = get_settings()
 _connect_args = (
     {"server_settings": {"timezone": "UTC"}} if settings.database_url.startswith("postgresql+asyncpg") else {}
 )
-engine = create_async_engine(settings.database_url, echo=settings.database_echo, connect_args=_connect_args)
+# pool_pre_ping: a pooled connection that Postgres closed (e.g. after a restart) is replaced, not handed to a request
+engine = create_async_engine(
+    settings.database_url, echo=settings.database_echo, connect_args=_connect_args, pool_pre_ping=True
+)
 async_session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
 

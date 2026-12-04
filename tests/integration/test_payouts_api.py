@@ -121,6 +121,7 @@ async def _photo(db_session, photographer, event=None):
         event_id=event.id,
         photographer_id=photographer.id,
         storage_key_original="originals/photo.jpg",
+        storage_key_preview="previews/photo.jpg",
         price=10000,
         status=PhotoStatus.READY,
         visibility=PhotoVisibility.PUBLISHED,
