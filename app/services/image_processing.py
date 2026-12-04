@@ -2,6 +2,7 @@ import asyncio
 import os
 import tempfile
 
+import structlog
 from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import select
 
@@ -9,20 +10,30 @@ from app.models.enums import PhotoStatus
 from app.models.photographer import Photographer
 from app.storage.base import StorageBackend
 
-
 BRAND_WATERMARK_TEXT = "GALLOPICS.COM"
 DEFAULT_COPYRIGHT_NAME = "Gallopics"
 
+logger = structlog.get_logger()
+
+
+def _open_as_rgb(input_path: str) -> Image.Image:
+    """Open an image for JPEG output, which has no alpha channel: transparent areas become white."""
+    img = Image.open(input_path)
+    if img.mode == "RGB" and "transparency" not in img.info:
+        return img
+    rgba = img.convert("RGBA")
+    return Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
+
 
 def generate_thumbnail(input_path: str, output_path: str, max_size: tuple = (300, 300)) -> str:
-    img = Image.open(input_path)
+    img = _open_as_rgb(input_path)
     img.thumbnail(max_size, Image.Resampling.LANCZOS)
     img.save(output_path)
     return output_path
 
 
 def generate_preview(input_path: str, output_path: str, max_size: tuple = (1200, 800)) -> str:
-    img = Image.open(input_path)
+    img = _open_as_rgb(input_path)
     img.thumbnail(max_size, Image.Resampling.LANCZOS)
     img.save(output_path)
     return output_path
@@ -113,8 +124,9 @@ async def process_photo(photo, storage: StorageBackend, db=None):
 
             if db:
                 await db.flush()
-    except Exception as e:
+    except Exception:
         # If processing fails, mark as ready anyway; it has no public preview until reprocessed
+        logger.exception("photo_processing_failed", photo_id=str(photo.id))
         photo.status = PhotoStatus.READY
         if db:
             await db.flush()
