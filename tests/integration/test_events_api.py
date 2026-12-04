@@ -87,15 +87,27 @@ async def test_list_events_filter_has_photos(async_client, db_session):
     )
     db_session.add(photographer)
     await db_session.flush()
-    db_session.add(
-        Photo(
-            event_id=event_with_photo.id,
-            photographer_id=photographer.id,
-            storage_key_original="originals/event-photo.jpg",
-            price=10000,
-            status=PhotoStatus.READY,
-            visibility=PhotoVisibility.DRAFT,
-        )
+    db_session.add_all(
+        [
+            Photo(
+                event_id=event_with_photo.id,
+                photographer_id=photographer.id,
+                storage_key_original="originals/event-photo.jpg",
+                storage_key_preview="previews/event-photo.jpg",
+                price=10000,
+                status=PhotoStatus.READY,
+                visibility=PhotoVisibility.DRAFT,
+            ),
+            # Processing failed: no preview, so not counted
+            Photo(
+                event_id=event_with_photo.id,
+                photographer_id=photographer.id,
+                storage_key_original="originals/failed.png",
+                price=10000,
+                status=PhotoStatus.READY,
+                visibility=PhotoVisibility.DRAFT,
+            ),
+        ]
     )
     await db_session.flush()
 

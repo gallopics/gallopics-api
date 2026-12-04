@@ -6,8 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.exceptions import NotFoundError
-from app.models.enums import PhotoStatus
-from app.models.photographer import Photo, PhotoTag
+from app.models.photographer import PUBLIC_PHOTO, Photo, PhotoTag
 from app.storage.base import StorageBackend
 
 
@@ -27,7 +26,7 @@ class GalleryService:
             select(Photo)
             .where(
                 Photo.event_id == event_id,
-                Photo.status == PhotoStatus.READY,
+                PUBLIC_PHOTO,
             )
             .options(selectinload(Photo.tags))
             .options(selectinload(Photo.photographer))
@@ -69,7 +68,7 @@ class GalleryService:
             .join(PhotoTag, PhotoTag.photo_id == Photo.id)
             .where(
                 Photo.event_id == event_id,
-                Photo.status == PhotoStatus.READY,
+                PUBLIC_PHOTO,
                 PhotoTag.value.ilike(f"%{query_str}%"),
             )
             .options(selectinload(Photo.tags))
@@ -101,7 +100,7 @@ class GalleryService:
             select(Photo)
             .where(
                 Photo.id == photo_id,
-                Photo.status == PhotoStatus.READY,
+                PUBLIC_PHOTO,
             )
             .options(selectinload(Photo.tags), selectinload(Photo.photographer))
         )

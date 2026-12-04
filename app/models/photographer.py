@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import JSON, Boolean, ForeignKey, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, ForeignKey, String, UniqueConstraint, and_
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -135,17 +135,22 @@ class Photo(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     def own_prices(self) -> dict[str, int | None]:
         return {tier_id: getattr(self, f"price_{tier_id}") for tier_id in QUALITY_TIERS}
 
+    # None while a photo has no processed image, so clients can show their empty state
     @property
-    def preview_url(self) -> str:
-        return f"/api/v1/photographer/photos/{self.id}/preview"
+    def preview_url(self) -> Optional[str]:
+        return f"/api/v1/photographer/photos/{self.id}/preview" if self.storage_key_preview else None
 
     @property
-    def thumbnail_url(self) -> str:
-        return f"/api/v1/photographer/photos/{self.id}/thumbnail"
+    def thumbnail_url(self) -> Optional[str]:
+        return f"/api/v1/photographer/photos/{self.id}/thumbnail" if self.storage_key_thumbnail else None
 
     @property
     def file_name(self) -> Optional[str]:
         return self.storage_key_original.rsplit("/", 1)[-1] if self.storage_key_original else None
+
+
+# Buyers only see and buy processed photos that have a watermarked preview
+PUBLIC_PHOTO = and_(Photo.status == PhotoStatus.READY, Photo.storage_key_preview.is_not(None))
 
 
 class PhotoTag(Base):

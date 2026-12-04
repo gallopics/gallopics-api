@@ -1,5 +1,7 @@
 import uuid
 
+from sqlalchemy import select
+
 from app.models.enums import (
     PhotographerStatus,
     PhotoStatus,
@@ -44,6 +46,7 @@ async def _seed_gallery(db_session):
     p2 = Photo(
         event_id=event.id, photographer_id=photographer.id,
         storage_key_original="originals/photo2.jpg",
+        storage_key_preview="previews/photo2.jpg",
         price=10000, status=PhotoStatus.READY, visibility=PhotoVisibility.DRAFT,
     )
     # Processing photo (should not appear)
@@ -52,8 +55,15 @@ async def _seed_gallery(db_session):
         storage_key_original="originals/photo3.jpg",
         price=10000, status=PhotoStatus.PROCESSING, visibility=PhotoVisibility.PUBLISHED,
     )
-    db_session.add_all([p1, p2, p3])
+    # Ready but processing failed, so there is no preview (should not appear)
+    p4 = Photo(
+        event_id=event.id, photographer_id=photographer.id,
+        storage_key_original="originals/photo4.png",
+        price=10000, status=PhotoStatus.READY, visibility=PhotoVisibility.PUBLISHED,
+    )
+    db_session.add_all([p1, p2, p3, p4])
     await db_session.flush()
+    db_session.add(PhotoTag(photo_id=p4.id, type=PhotoTagType.RIDER, value="Anna Svensson"))
 
     # Add tags to p1
     tag1 = PhotoTag(photo_id=p1.id, type=PhotoTagType.RIDER, value="Anna Svensson")
@@ -193,6 +203,13 @@ async def test_photo_detail_ready_draft_accessible(async_client, db_session):
     response = await async_client.get(f"/api/v1/photos/{p2.id}")
     assert response.status_code == 200
     assert response.json()["id"] == str(p2.id)
+
+
+async def test_photo_detail_hides_photo_without_preview(async_client, db_session):
+    await _seed_gallery(db_session)
+    no_preview = await db_session.scalar(select(Photo).where(Photo.storage_key_original == "originals/photo4.png"))
+    response = await async_client.get(f"/api/v1/photos/{no_preview.id}")
+    assert response.status_code == 404
 
 
 async def test_photo_detail_not_found(async_client):

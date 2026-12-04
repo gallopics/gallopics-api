@@ -1,3 +1,5 @@
+import uuid
+
 from app.models.enums import (
     EventStatus,
     MatchStatus,
@@ -144,6 +146,18 @@ def test_photo_has_equipe_matching_fields():
         "match_source",
     }
     assert expected.issubset(cols)
+
+
+def test_photo_urls_are_none_without_processed_images():
+    photo = Photo(id=uuid.uuid4(), storage_key_original="originals/a.png")
+    assert photo.preview_url is None
+    assert photo.thumbnail_url is None
+
+
+def test_photo_urls_point_at_processed_images():
+    photo = Photo(id=uuid.uuid4(), storage_key_preview="previews/a.png", storage_key_thumbnail="thumbnails/a.png")
+    assert photo.preview_url == f"/api/v1/photographer/photos/{photo.id}/preview"
+    assert photo.thumbnail_url == f"/api/v1/photographer/photos/{photo.id}/thumbnail"
 
 
 def test_event_default_match_status():

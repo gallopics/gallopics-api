@@ -12,9 +12,8 @@ from app.integrations.equipe.client import EquipeClient
 from app.integrations.equipe.normalizer import normalize_equipe_meeting
 from app.integrations.tdb.client import TDBClient
 from app.integrations.tdb.normalizer import normalize_tdb_event
-from app.models.enums import PhotoStatus
 from app.models.event import Event, EventResult
-from app.models.photographer import Photo
+from app.models.photographer import PUBLIC_PHOTO, Photo
 from app.schemas.event import EventFilters, EventScheduleResponse
 
 logger = structlog.get_logger()
@@ -29,7 +28,7 @@ class EventService:
     ) -> tuple[list[Event], int]:
         photo_counts = (
             select(Photo.event_id, func.count(Photo.id).label("photo_count"))
-            .where(Photo.status == PhotoStatus.READY)
+            .where(PUBLIC_PHOTO)
             .group_by(Photo.event_id)
             .subquery()
         )
