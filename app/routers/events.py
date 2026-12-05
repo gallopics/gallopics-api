@@ -96,6 +96,7 @@ async def list_events(
 async def get_event(event_id: uuid.UUID, db: AsyncSession = Depends(get_db, scope="function")):
     service = EventService(db)
     event = await service.get_event(event_id)
+    await service.attach_cover_images([event])
     return EventResponse.model_validate(event)
 
 

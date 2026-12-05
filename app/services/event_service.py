@@ -7,13 +7,13 @@ from slugify import slugify
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.exceptions import NotFoundError
+from app.exceptions import BadRequestError, NotFoundError
 from app.integrations.equipe.client import EquipeClient
 from app.integrations.equipe.normalizer import normalize_equipe_meeting
 from app.integrations.tdb.client import TDBClient
 from app.integrations.tdb.normalizer import normalize_tdb_event
 from app.models.event import Event, EventResult
-from app.models.photographer import PUBLIC_PHOTO, Photo
+from app.models.photographer import PUBLIC_PHOTO, Photo, photo_preview_url
 from app.schemas.event import EventFilters, EventScheduleResponse
 
 logger = structlog.get_logger()
@@ -75,6 +75,7 @@ class EventService:
         for event, photo_count in result.all():
             setattr(event, "photo_count", int(photo_count or 0))
             items.append(event)
+        await self.attach_cover_images(items)
 
         return items, total
 
@@ -82,6 +83,38 @@ class EventService:
         event = await self.db.get(Event, event_id)
         if not event:
             raise NotFoundError("Event not found")
+        return event
+
+    async def attach_cover_images(self, events: list[Event]) -> None:
+        """Set `cover_image` on each event: its cover photo's preview while that photo is public, else None.
+
+        One query for all events, so a list page costs one extra query, not one per event.
+        """
+        cover_ids = {event.cover_photo_id for event in events if event.cover_photo_id}
+        public_ids: set[uuid.UUID] = set()
+        if cover_ids:
+            result = await self.db.execute(select(Photo.id).where(Photo.id.in_(cover_ids), PUBLIC_PHOTO))
+            public_ids = set(result.scalars().all())
+        for event in events:
+            cover_id = event.cover_photo_id
+            setattr(event, "cover_image", photo_preview_url(cover_id) if cover_id in public_ids else None)
+
+    async def set_cover_photo(self, event_id: uuid.UUID, photo_id: uuid.UUID | None) -> Event:
+        """Make one of the event's public photos its cover, or remove the cover with None."""
+        event = await self.get_event(event_id)
+        if photo_id is not None:
+            # Locked until commit: a photographer deleting it at the same moment waits (then the FK clears
+            # the cover), or has already won and we answer 400 instead of failing on the FK.
+            photo_ok = await self.db.scalar(
+                select(Photo.id)
+                .where(Photo.id == photo_id, Photo.event_id == event_id, PUBLIC_PHOTO)
+                .with_for_update()
+            )
+            if photo_ok is None:
+                raise BadRequestError("The cover must be a public photo of this event")
+        event.cover_photo_id = photo_id
+        await self.db.flush()
+        await self.db.refresh(event)
         return event
 
     async def get_event_by_slug(self, slug: str) -> Event:

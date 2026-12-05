@@ -11,6 +11,11 @@ class ManualMatchRequest(BaseModel):
     equipe_id: str
 
 
+class SetEventCoverRequest(BaseModel):
+    # Required, but null removes the cover
+    photo_id: Optional[uuid.UUID]
+
+
 class AdminOrderFilters(BaseModel):
     status: Optional[OrderStatus] = None
     user_id: Optional[uuid.UUID] = None

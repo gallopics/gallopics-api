@@ -23,6 +23,10 @@ if TYPE_CHECKING:
     from app.models.user import User
 
 
+def photo_preview_url(photo_id: uuid.UUID) -> str:
+    return f"/api/v1/photographer/photos/{photo_id}/preview"
+
+
 class Photographer(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "photographers"
 
@@ -138,7 +142,7 @@ class Photo(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # None while a photo has no processed image, so clients can show their empty state
     @property
     def preview_url(self) -> Optional[str]:
-        return f"/api/v1/photographer/photos/{self.id}/preview" if self.storage_key_preview else None
+        return photo_preview_url(self.id) if self.storage_key_preview else None
 
     @property
     def thumbnail_url(self) -> Optional[str]:
