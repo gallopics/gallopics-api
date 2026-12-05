@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime
 from io import BytesIO
 from typing import Optional
 
@@ -16,6 +17,7 @@ from app.models.order import Order
 from app.models.photographer import PhotoPurchase
 from app.schemas import PaginatedResponse
 from app.schemas.checkout import PhotoDownloadRequest, PhotoDownloadResponse
+from app.schemas.gallery import GallerySummaryResponse
 from app.schemas.photographer import PhotoResponse
 from app.services.gallery_service import GalleryService
 from app.services.download_service import download_bytes
@@ -29,18 +31,38 @@ router = APIRouter(tags=["gallery"])
 async def get_gallery(
     event_id: uuid.UUID,
     class_id: Optional[str] = None,
+    class_name: Optional[str] = None,
+    q: Optional[str] = Query(None, description="Rider or horse name contains this"),
+    before_created_at: Optional[datetime] = Query(
+        None, description="With before_id: the last photo the client has; returns the photos after it"
+    ),
+    before_id: Optional[uuid.UUID] = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
+    if (before_created_at is None) != (before_id is None):
+        raise BadRequestError("before_created_at and before_id go together")
+    before = (before_created_at, before_id) if before_created_at and before_id else None
     service = GalleryService(db)
-    items, total = await service.get_event_gallery(event_id, page, page_size, class_id)
+    items, total = await service.get_event_gallery(
+        event_id, page, page_size, class_id, class_name, q, before
+    )
     return PaginatedResponse(
         items=[PhotoResponse.model_validate(p) for p in items],
         total=total,
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/api/v1/events/{event_id}/gallery/summary", response_model=GallerySummaryResponse)
+async def get_gallery_summary(
+    event_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    service = GalleryService(db)
+    return await service.get_event_gallery_summary(event_id)
 
 
 @router.get("/api/v1/events/{event_id}/gallery/search", response_model=list[PhotoResponse])
