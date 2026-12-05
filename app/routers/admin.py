@@ -18,7 +18,12 @@ from app.models.order import Order
 from app.models.photographer import Photo, Photographer
 from app.models.user import User
 from app.schemas import PaginatedResponse
-from app.schemas.admin import AdminPhotographerResponse, ManualMatchRequest, UpdatePhotographerStatusRequest
+from app.schemas.admin import (
+    AdminPhotographerResponse,
+    ManualMatchRequest,
+    SetEventCoverRequest,
+    UpdatePhotographerStatusRequest,
+)
 from app.schemas.event import EventResponse
 from app.schemas.order import OrderResponse
 from app.services.event_service import EventService
@@ -79,6 +84,19 @@ async def unmatch(
 ):
     service = MatchingService(db)
     event = await service.unmatch(event_id)
+    return EventResponse.model_validate(event)
+
+
+@router.put("/events/{event_id}/cover", response_model=EventResponse)
+async def set_event_cover(
+    event_id: uuid.UUID,
+    body: SetEventCoverRequest,
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """Choose the event's cover photo (one of its public photos); photo_id null removes it."""
+    service = EventService(db)
+    event = await service.set_cover_photo(event_id, body.photo_id)
+    await service.attach_cover_images([event])
     return EventResponse.model_validate(event)
 
 

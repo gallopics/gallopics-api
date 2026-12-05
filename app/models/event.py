@@ -34,6 +34,12 @@ class Event(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     match_method: Mapped[Optional[str]] = mapped_column(String)
     raw_tdb_payload: Mapped[Optional[dict]] = mapped_column(JSON)
     raw_equipe_payload: Mapped[Optional[dict]] = mapped_column(JSON)
+    # Chosen by an admin; responses show it only while the photo is public (EventService.attach_cover_images).
+    # use_alter: photos also point at events, so this FK is added after both tables exist.
+    cover_photo_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("photos.id", ondelete="SET NULL", use_alter=True, name="fk_events_cover_photo_id_photos"),
+        index=True,
+    )
 
     results: Mapped[list["EventResult"]] = relationship(back_populates="event", cascade="all, delete-orphan")
 
