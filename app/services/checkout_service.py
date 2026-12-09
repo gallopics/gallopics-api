@@ -10,9 +10,9 @@ from sqlalchemy.orm import selectinload
 from app.config import Settings
 from app.exceptions import BadRequestError, NotFoundError
 from app.integrations.stripe.client import stripe_error
-from app.models.enums import OrderStatus, PaymentTransactionStatus, PaymentTransactionType, PhotoStatus
+from app.models.enums import OrderStatus, PaymentTransactionStatus, PaymentTransactionType
 from app.models.order import Order
-from app.models.photographer import Photo
+from app.models.photographer import PUBLIC_PHOTO, Photo
 from app.models.user import User
 from app.schemas.checkout import CheckoutItem
 from app.services.order_service import OrderService
@@ -203,13 +203,13 @@ class CheckoutService:
         # One line per photo + quality, even if the cart repeats it
         unique_items = list({(item.photo_id, item.quality): item for item in items}.values())
         photo_ids = {item.photo_id for item in unique_items}
-        result = await self.db.execute(select(Photo).where(Photo.id.in_(photo_ids)))
+        result = await self.db.execute(select(Photo).where(Photo.id.in_(photo_ids), PUBLIC_PHOTO))
         photos = {photo.id: photo for photo in result.scalars()}
 
         line_items = []
         for item in unique_items:
             photo = photos.get(item.photo_id)
-            if not photo or photo.status != PhotoStatus.READY or not photo.storage_key_original:
+            if not photo or not photo.storage_key_original:
                 raise BadRequestError(f"Photo #{str(item.photo_id)[:8].upper()} is no longer available for purchase")
             tier = get_quality_tier(item.quality)
             # The photo's current price; the order keeps it even if the photographer changes it later

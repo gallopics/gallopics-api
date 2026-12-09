@@ -18,8 +18,13 @@ from app.models.order import Order
 from app.models.photographer import Photo, Photographer
 from app.models.user import User
 from app.schemas import PaginatedResponse
-from app.schemas.admin import AdminPhotographerResponse, ManualMatchRequest, UpdatePhotographerStatusRequest
-from app.schemas.event import EventResponse
+from app.schemas.admin import (
+    AdminPhotographerResponse,
+    ManualMatchRequest,
+    SetEventCoverRequest,
+    UpdatePhotographerStatusRequest,
+)
+from app.schemas.event import EventResponse, ImportedEventResponse
 from app.schemas.order import OrderResponse
 from app.services.event_service import EventService
 from app.services.matching_service import MatchingService
@@ -82,7 +87,20 @@ async def unmatch(
     return EventResponse.model_validate(event)
 
 
-@router.post("/equipe/shows/{meeting_id}/import", response_model=EventResponse)
+@router.put("/events/{event_id}/cover", response_model=EventResponse)
+async def set_event_cover(
+    event_id: uuid.UUID,
+    body: SetEventCoverRequest,
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """Choose the event's cover photo (one of its public photos); photo_id null removes it."""
+    service = EventService(db)
+    event = await service.set_cover_photo(event_id, body.photo_id)
+    await service.attach_cover_images([event])
+    return EventResponse.model_validate(event)
+
+
+@router.post("/equipe/shows/{meeting_id}/import", response_model=ImportedEventResponse)
 async def import_equipe_show(
     meeting_id: str,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -91,8 +109,8 @@ async def import_equipe_show(
     equipe_client = EquipeClient(settings.equipe_base_url)
     try:
         service = EventService(db)
-        event, _ = await service.import_equipe_meeting(equipe_client, meeting_id)
-        return EventResponse.model_validate(event)
+        event, created = await service.import_equipe_meeting(equipe_client, meeting_id)
+        return ImportedEventResponse(**EventResponse.model_validate(event).model_dump(), created=created)
     finally:
         await equipe_client.close()
 

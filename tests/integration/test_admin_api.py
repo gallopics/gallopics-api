@@ -117,6 +117,12 @@ async def test_import_equipe_show(async_client, admin_auth_headers):
     assert data["name"] == "Ängelholms Ryttarförening"
     assert data["equipe_id"] == "91417"
     assert data["is_active_from_equipe"] is True
+    assert data["created"] is True
+
+    again = await async_client.post("/api/v1/admin/equipe/shows/79213/import", headers=admin_auth_headers)
+    assert again.status_code == 200
+    assert again.json()["id"] == data["id"]
+    assert again.json()["created"] is False
 
 
 async def test_reject_then_approve_photographer(async_client, admin_auth_headers, db_session, photographer_user):

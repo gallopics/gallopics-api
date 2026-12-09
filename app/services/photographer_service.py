@@ -33,6 +33,31 @@ from app.services.download_service import download_cache_keys
 
 UPLOAD_SESSION_KEY = "upload_session:{session_id}"
 UPLOAD_SESSION_TTL = 3600  # 1 hour
+# Leaves room under the usual 255-byte file name limit
+MAX_UPLOAD_FILE_NAME_BYTES = 200
+
+
+def upload_file_name(raw: Optional[str]) -> str:
+    """The uploaded file's own name, safe as one part of a storage key.
+
+    The name comes from the client: folders ("../", "a\\b") are dropped so it can't
+    point outside the event's folder, and it is shortened to fit the file system.
+    """
+    name = (raw or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(ch for ch in name if ch.isprintable()).strip()
+    if name in {"", ".", ".."}:
+        name = "photo.jpg"
+    if len(name.encode()) > MAX_UPLOAD_FILE_NAME_BYTES:
+        stem, dot, extension = name.rpartition(".")
+        if not dot or len(extension) > 10:
+            stem, dot, extension = name, "", ""
+        room = MAX_UPLOAD_FILE_NAME_BYTES - len(f"{dot}{extension}".encode())
+        name = stem.encode()[:room].decode(errors="ignore") + dot + extension
+    return name
+
+
+def original_storage_key(event_id, session_id: str, file_name: Optional[str]) -> str:
+    return f"originals/{event_id}/{session_id}/{upload_file_name(file_name)}"
 
 
 class PhotographerService:
@@ -230,7 +255,7 @@ class PhotographerService:
         session_id = str(uuid.uuid4())
         uploads = []
         for f in files:
-            storage_key = f"originals/{event_id}/{session_id}/{f['filename']}"
+            storage_key = original_storage_key(event_id, session_id, f["filename"])
             if not self.storage:
                 raise NotFoundError("Storage backend not configured")
             upload_url = await self.storage.generate_presigned_upload_url(storage_key, f["content_type"])
@@ -476,13 +501,13 @@ class PhotographerService:
         if any(f.id != folder_id and f.name.lower() == name.lower() for f in others):
             raise ConflictError("A folder with this name already exists")
 
+    async def get_own_photo(self, photo_id: uuid.UUID, photographer_id: uuid.UUID) -> Photo:
+        """The photo, if it is this photographer's (404 when it doesn't exist, 403 when it isn't theirs)."""
+        (photo,) = await self._get_own_photos([photo_id], photographer_id)
+        return photo
+
     async def delete_photo(self, photo_id: uuid.UUID, photographer_id: uuid.UUID) -> None:
-        result = await self.db.execute(select(Photo).where(Photo.id == photo_id))
-        photo = result.scalar_one_or_none()
-        if not photo:
-            raise NotFoundError("Photo not found")
-        if photo.photographer_id != photographer_id:
-            raise ForbiddenError("Not your photo")
+        photo = await self.get_own_photo(photo_id, photographer_id)
         # A sold photo must stay: buyers download its original, and the sale holds the photographer's share
         sold = await self.db.scalar(
             select(func.count()).select_from(PhotoPurchase).where(PhotoPurchase.photo_id == photo.id)

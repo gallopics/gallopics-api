@@ -42,8 +42,8 @@ class PhotoResponse(BaseModel):
     visibility: PhotoVisibility
     tags: list[PhotoTagResponse] = []
     # Watermarked preview and 300px thumbnail; storage keys and originals are never exposed
-    preview_url: str
-    thumbnail_url: str
+    preview_url: Optional[str] = None
+    thumbnail_url: Optional[str] = None
     taken_at: Optional[datetime] = None
     equipe_start_id: Optional[str] = None
     equipe_rider_id: Optional[str] = None
@@ -75,22 +75,29 @@ class OwnPhotoResponse(PhotoResponse):
     own_prices: dict[str, int | None]
 
 
-class PhotographerResponse(BaseModel):
+class PublicPhotographerResponse(BaseModel):
+    """A photographer's public profile, readable by anyone: no contact details or account ids."""
+
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    user_id: uuid.UUID
     slug: str
     display_name: str
     city: Optional[str] = None
     country: Optional[str] = None
     avatar_url: Optional[str] = None
-    phone: Optional[str] = None
     is_available_to_hire: bool
     highlights: list[str] = []
     status: str
     created_at: datetime
     updated_at: datetime
+
+
+class PhotographerResponse(PublicPhotographerResponse):
+    """The photographer's own profile (also phone and user id)."""
+
+    user_id: uuid.UUID
+    phone: Optional[str] = None
 
 
 class UpsertPhotographerProfileRequest(BaseModel):

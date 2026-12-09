@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from pathlib import Path
 
 from fastapi import UploadFile
 
@@ -30,6 +31,10 @@ class StorageBackend(ABC):
 
     async def write_upload_file(self, file: UploadFile, key: str) -> str:
         raise NotImplementedError
+
+    def local_file_path(self, key: str) -> Path | None:
+        """The object's file on this machine, when the backend keeps it on disk; else None."""
+        return None
 
 
 def get_storage_backend(settings) -> StorageBackend:

@@ -31,8 +31,18 @@ class EventResponse(BaseModel):
     match_status: MatchStatus
     match_score: Optional[float] = None
     photo_count: Optional[int] = None
+    cover_photo_id: Optional[uuid.UUID] = None
+    # Preview of the admin's cover photo while it is public; null means "use the newest photo".
+    # Filled only by the event list, event detail and admin cover endpoints (EventService.attach_cover_images);
+    # elsewhere it stays null.
+    cover_image: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+
+
+class ImportedEventResponse(EventResponse):
+    # False when the show was already on Gallopics and the import updated it
+    created: bool
 
 
 class EventFilters(BaseModel):

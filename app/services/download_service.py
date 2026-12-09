@@ -1,11 +1,15 @@
 import asyncio
 import json
+import shutil
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from weakref import WeakValueDictionary
 
+from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
+from starlette.background import BackgroundTask
 
+from app.exceptions import NotFoundError
 from app.services.pricing import QUALITY_TIERS, QualityTier
 from app.storage.base import StorageBackend
 
@@ -21,6 +25,39 @@ def _resize_download(source: str, target: str, max_long_side: int) -> None:
         image = ImageOps.exif_transpose(original).convert("RGB")
         image.thumbnail((max_long_side, max_long_side), Image.Resampling.LANCZOS)
         image.save(target, format="JPEG", quality=90)
+
+
+async def original_file_response(photo, storage: StorageBackend) -> FileResponse:
+    """The photo's original, unchanged, as a download named like the uploaded file.
+
+    Sent in chunks, never read into memory whole: from disk with local storage,
+    else through a temp copy that is deleted once sent.
+    """
+    key = photo.storage_key_original
+    if not key:
+        raise NotFoundError("Original file is not available")
+    headers = {"Cache-Control": "private, no-store"}
+    filename = photo.file_name or f"gallopics-{photo.id}.jpg"
+
+    path = storage.local_file_path(key)
+    if path is not None:
+        return FileResponse(path, filename=filename, headers=headers)
+    if not await storage.object_exists(key):
+        raise NotFoundError("Original file is not available")
+
+    tmpdir = mkdtemp(prefix="gallopics-original-")
+    target = Path(tmpdir) / "original"
+    try:
+        await storage.download_to_path(key, str(target))
+    except BaseException:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
+    return FileResponse(
+        target,
+        filename=filename,
+        headers=headers,
+        background=BackgroundTask(shutil.rmtree, tmpdir, ignore_errors=True),
+    )
 
 
 async def download_bytes(photo, tier: QualityTier, storage: StorageBackend) -> bytes:

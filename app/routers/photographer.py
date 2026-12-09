@@ -28,8 +28,9 @@ from app.schemas.photographer import (
     MovePhotosToFolderRequest,
     OwnPhotoResponse,
     PhotoFolderResponse,
-    PhotographerResponse,
     PhotographerPricesResponse,
+    PhotographerResponse,
+    PublicPhotographerResponse,
     RenamePhotoFolderRequest,
     UpdateHighlightsRequest,
     UpdatePhotoPricesFields,
@@ -37,8 +38,9 @@ from app.schemas.photographer import (
     UploadSessionResponse,
     UpsertPhotographerProfileRequest,
 )
+from app.services.download_service import original_file_response
 from app.services.photo_matching_service import PhotoMatchingService
-from app.services.photographer_service import PhotographerService
+from app.services.photographer_service import PhotographerService, original_storage_key
 from app.services.pricing import QUALITY_TIERS, photographer_default_price
 from app.storage.base import get_storage_backend
 
@@ -165,14 +167,14 @@ async def upload_my_avatar(
     return PhotographerResponse.model_validate(photographer)
 
 
-@public_router.get("/{slug_or_id}", response_model=PhotographerResponse)
+@public_router.get("/{slug_or_id}", response_model=PublicPhotographerResponse)
 async def get_public_photographer_profile(
     slug_or_id: str,
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     service = PhotographerService(db)
     photographer = await service.get_public_photographer(slug_or_id)
-    return PhotographerResponse.model_validate(photographer)
+    return PublicPhotographerResponse.model_validate(photographer)
 
 
 @router.get("/bookings", response_model=list[EventResponse])
@@ -331,7 +333,7 @@ async def upload_photos(
     # Save files to storage
     storage_keys = []
     for file in valid_files:
-        storage_key = f"originals/{event_id}/{session_id}/{file.filename}"
+        storage_key = original_storage_key(event_id, session_id, file.filename)
         await storage.write_upload_file(file, storage_key)
         storage_keys.append(storage_key)
 
@@ -475,6 +477,19 @@ async def update_photos(
         body.photo_ids, photographer.id, body.tag_changes(), prices
     )
     return await _photo_responses(db, photos)
+
+
+@router.get("/photos/{photo_id}/original")
+async def download_my_original(
+    photo_id: uuid.UUID,
+    user: User = Depends(require_approved_photographer),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """The photographer's own uploaded file, unwatermarked and unchanged; only for the photo's owner."""
+    service = PhotographerService(db)
+    photographer = await service.get_photographer_for_user(user.id)
+    photo = await service.get_own_photo(photo_id, photographer.id)
+    return await original_file_response(photo, _get_storage())
 
 
 @router.get("/photos/{photo_id}/preview", include_in_schema=False)
