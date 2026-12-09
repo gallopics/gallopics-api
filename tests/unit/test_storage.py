@@ -25,6 +25,37 @@ async def test_local_upload_and_download(local_storage, tmp_path):
     assert open(dst).read() == "hello world"
 
 
+async def test_local_upload_replaces_an_existing_file_without_leftovers(local_storage, tmp_path):
+    (tmp_path / "previews").mkdir()
+    (tmp_path / "previews/photo.jpg").write_bytes(b"old preview")
+    src = tmp_path / "new.jpg"
+    src.write_bytes(b"new preview")
+
+    await local_storage.upload_from_path(str(src), "previews/photo.jpg", "image/jpeg")
+
+    assert (tmp_path / "previews/photo.jpg").read_bytes() == b"new preview"
+    assert os.listdir(tmp_path / "previews") == ["photo.jpg"]
+
+
+async def test_local_upload_failure_keeps_the_old_file(local_storage, tmp_path, monkeypatch):
+    import app.storage.local as local_module
+
+    (tmp_path / "previews").mkdir()
+    (tmp_path / "previews/photo.jpg").write_bytes(b"old preview")
+    src = tmp_path / "new.jpg"
+    src.write_bytes(b"new preview")
+
+    def broken_replace(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(local_module.os, "replace", broken_replace)
+    with pytest.raises(OSError):
+        await local_storage.upload_from_path(str(src), "previews/photo.jpg", "image/jpeg")
+
+    assert (tmp_path / "previews/photo.jpg").read_bytes() == b"old preview"
+    assert os.listdir(tmp_path / "previews") == ["photo.jpg"]
+
+
 async def test_local_presigned_upload_url(local_storage):
     url = await local_storage.generate_presigned_upload_url("key.jpg", "image/jpeg")
     assert url.startswith("file://")
@@ -68,3 +99,33 @@ def test_factory_returns_s3():
 
     backend = get_storage_backend(FakeSettings())
     assert isinstance(backend, S3StorageBackend)
+
+
+@pytest.mark.parametrize("key", ["../outside.jpg", "originals/e/s/../../../../outside.jpg", "/etc/passwd", ""])
+async def test_local_keys_must_stay_inside_the_storage_folder(local_storage, tmp_path, key):
+    src = tmp_path / "source.jpg"
+    src.write_bytes(b"x")
+
+    with pytest.raises(ValueError):
+        await local_storage.upload_from_path(str(src), key, "image/jpeg")
+    with pytest.raises(ValueError):
+        local_storage.local_file_path(key)
+
+
+async def test_local_upload_temp_name_does_not_grow_with_the_file_name(local_storage, tmp_path, monkeypatch):
+    import app.storage.local as local_module
+
+    src = tmp_path / "source.jpg"
+    src.write_bytes(b"x")
+    replaced = []
+    real_replace = local_module.os.replace
+
+    def spy_replace(source, target):
+        replaced.append(os.path.basename(source))
+        real_replace(source, target)
+
+    monkeypatch.setattr(local_module.os, "replace", spy_replace)
+    await local_storage.upload_from_path(str(src), f"previews/{'a' * 60}.jpg", "image/jpeg")
+
+    # 255 bytes is the usual limit for one file name; a name near it must still get a temp file
+    assert "aaa" not in replaced[0] and len(replaced[0]) < 50
