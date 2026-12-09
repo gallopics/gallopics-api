@@ -40,6 +40,11 @@ class EventResponse(BaseModel):
     updated_at: datetime
 
 
+class ImportedEventResponse(EventResponse):
+    # False when the show was already on Gallopics and the import updated it
+    created: bool
+
+
 class EventFilters(BaseModel):
     date_from: Optional[date] = None
     date_to: Optional[date] = None

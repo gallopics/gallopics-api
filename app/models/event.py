@@ -3,6 +3,7 @@ from datetime import date, datetime
 from typing import Optional
 
 from sqlalchemy import JSON, Boolean, ForeignKey, String
+from sqlalchemy import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -29,6 +30,9 @@ class Event(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     is_sustainable: Mapped[bool] = mapped_column(default=False)
     is_active_from_equipe: Mapped[bool] = mapped_column(Boolean, default=True)
     equipe_last_seen_at: Mapped[Optional[datetime]] = mapped_column()
+    # Added by an admin by its Equipe id: the nightly sync never deactivates it, even once
+    # it has been in and then left Equipe's recent feed
+    is_manual_import: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
     match_status: Mapped[MatchStatus] = mapped_column(default=MatchStatus.UNMATCHED)
     match_score: Mapped[Optional[float]] = mapped_column()
     match_method: Mapped[Optional[str]] = mapped_column(String)

@@ -1,10 +1,18 @@
+import asyncio
 import uuid
 from datetime import date, datetime
 
+import httpx
 import pytest
+import respx
+from sqlalchemy import func, select
+from sqlalchemy import inspect as sa_inspect
+from tenacity import wait_none
 
-from app.exceptions import NotFoundError
+from app.exceptions import BadRequestError, ExternalServiceError, NotFoundError
+from app.integrations.equipe.client import EquipeClient
 from app.models.enums import PhotographerStatus, PhotoStatus, PhotoVisibility, UserRole
+from app.models.event import Event
 from app.models.photographer import Photo, Photographer
 from app.models.user import User
 from app.schemas.event import EventFilters
@@ -296,7 +304,86 @@ async def test_import_equipe_meeting_creates_manual_active_event(service):
     assert event.equipe_id == "91417"
     assert event.name == "Ängelholms Ryttarförening"
     assert event.is_active_from_equipe is True
-    assert event.equipe_last_seen_at is None
+    assert event.is_manual_import is True
+
+
+async def test_import_equipe_meeting_again_updates_without_duplicate(service, db_session):
+    class FakeEquipeClient:
+        name = "First Name"
+
+        async def get_meeting_schedule(self, meeting_id):
+            return {
+                "id": 84011,
+                "display_name": self.name,
+                "start_on": "2026-03-07",
+                "venue_country": "SWE",
+            }
+
+    client = FakeEquipeClient()
+    first, first_is_new = await service.import_equipe_meeting(client, "84011")
+    client.name = "Renamed Show"
+    again, again_is_new = await service.import_equipe_meeting(client, "84011")
+
+    assert first_is_new is True
+    assert again_is_new is False
+    assert again.id == first.id
+    assert again.name == "Renamed Show"
+    count = await db_session.scalar(select(func.count()).select_from(Event).where(Event.equipe_id == "84011"))
+    assert count == 1
+    # The admin route builds its response from these without awaiting: on Postgres an unloaded one was a 500
+    for event in (first, again):
+        assert not {"created_at", "updated_at"} & sa_inspect(event).unloaded
+
+
+@pytest.mark.parametrize("meeting_id", ["abc", "84011x", "", "８４０"])
+async def test_import_equipe_meeting_rejects_non_numeric_id(service, meeting_id):
+    class FakeEquipeClient:
+        async def get_meeting_schedule(self, meeting_id):
+            raise AssertionError("Equipe must not be called")
+
+    with pytest.raises(BadRequestError):
+        await service.import_equipe_meeting(FakeEquipeClient(), meeting_id)
+
+
+@pytest.fixture
+async def equipe_client_without_retry_wait(monkeypatch):
+    # The real client (3 tries), without the 1–10 s waits between them
+    monkeypatch.setattr(EquipeClient.get_meeting_schedule.retry, "wait", wait_none())
+    client = EquipeClient("https://equipe.test/api/v1")
+    yield client
+    await client.close()
+
+
+@respx.mock
+async def test_import_equipe_meeting_unknown_show_is_not_found(service, equipe_client_without_retry_wait):
+    route = respx.get("https://equipe.test/api/v1/meetings/99999/schedule").mock(return_value=httpx.Response(404))
+
+    with pytest.raises(NotFoundError, match="99999"):
+        await service.import_equipe_meeting(equipe_client_without_retry_wait, "99999")
+    # A 404 is an answer, not a hiccup: asked once
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_import_equipe_meeting_equipe_down_is_external_error(service, equipe_client_without_retry_wait):
+    route = respx.get("https://equipe.test/api/v1/meetings/84011/schedule").mock(return_value=httpx.Response(503))
+
+    with pytest.raises(ExternalServiceError):
+        await service.import_equipe_meeting(equipe_client_without_retry_wait, "84011")
+    assert route.call_count == 3
+
+
+async def test_import_equipe_meeting_gives_up_after_the_deadline(service, monkeypatch):
+    import app.services.event_service as event_service
+
+    monkeypatch.setattr(event_service, "EQUIPE_IMPORT_DEADLINE_SECONDS", 0.05)
+
+    class SlowEquipeClient:
+        async def get_meeting_schedule(self, meeting_id):
+            await asyncio.sleep(5)
+
+    with pytest.raises(ExternalServiceError, match="too long"):
+        await service.import_equipe_meeting(SlowEquipeClient(), "84011")
 
 
 async def test_sync_from_equipe_keeps_manual_imports_not_in_recent(service, db_session):
@@ -325,6 +412,49 @@ async def test_sync_from_equipe_keeps_manual_imports_not_in_recent(service, db_s
 
     assert result["deactivated"] == 0
     assert manual.is_active_from_equipe is True
+
+
+async def test_sync_keeps_a_manual_import_after_it_leaves_the_recent_feed(service, db_session):
+    show = {"id": 84011, "display_name": "Imported Show", "start_on": "2026-11-20", "venue_country": "SWE"}
+    other = {"id": 84500, "display_name": "Other Show", "start_on": "2026-12-01", "venue_country": "SWE"}
+
+    class FakeEquipeClient:
+        def __init__(self, recent):
+            self.recent = recent
+
+        async def get_meeting_schedule(self, meeting_id):
+            return show
+
+        async def get_meetings(self, params=None):
+            return self.recent
+
+    event, _ = await service.import_equipe_meeting(FakeEquipeClient([]), "84011")
+    # The sync sees it in the recent feed once (and stamps it), then the show leaves the feed
+    await service.sync_from_equipe(FakeEquipeClient([show, other]))
+    await db_session.refresh(event)
+    assert event.equipe_last_seen_at is not None
+    await service.sync_from_equipe(FakeEquipeClient([other]))
+    await db_session.refresh(event)
+
+    assert event.is_active_from_equipe is True
+    assert event.is_manual_import is True
+
+
+async def test_sync_still_deactivates_a_synced_show_that_left_the_feed(service, db_session):
+    show = {"id": 84012, "display_name": "Synced Show", "start_on": "2026-11-20", "venue_country": "SWE"}
+    other = {"id": 84500, "display_name": "Other Show", "start_on": "2026-12-01", "venue_country": "SWE"}
+
+    class FakeEquipeClient:
+        def __init__(self, recent):
+            self.recent = recent
+
+        async def get_meetings(self, params=None):
+            return self.recent
+
+    await service.sync_from_equipe(FakeEquipeClient([show, other]))
+    result = await service.sync_from_equipe(FakeEquipeClient([other]))
+
+    assert result["deactivated"] == 1
 
 
 async def test_update_event(service):

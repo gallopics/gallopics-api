@@ -24,7 +24,7 @@ from app.schemas.admin import (
     SetEventCoverRequest,
     UpdatePhotographerStatusRequest,
 )
-from app.schemas.event import EventResponse
+from app.schemas.event import EventResponse, ImportedEventResponse
 from app.schemas.order import OrderResponse
 from app.services.event_service import EventService
 from app.services.matching_service import MatchingService
@@ -100,7 +100,7 @@ async def set_event_cover(
     return EventResponse.model_validate(event)
 
 
-@router.post("/equipe/shows/{meeting_id}/import", response_model=EventResponse)
+@router.post("/equipe/shows/{meeting_id}/import", response_model=ImportedEventResponse)
 async def import_equipe_show(
     meeting_id: str,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -109,8 +109,8 @@ async def import_equipe_show(
     equipe_client = EquipeClient(settings.equipe_base_url)
     try:
         service = EventService(db)
-        event, _ = await service.import_equipe_meeting(equipe_client, meeting_id)
-        return EventResponse.model_validate(event)
+        event, created = await service.import_equipe_meeting(equipe_client, meeting_id)
+        return ImportedEventResponse(**EventResponse.model_validate(event).model_dump(), created=created)
     finally:
         await equipe_client.close()
 
