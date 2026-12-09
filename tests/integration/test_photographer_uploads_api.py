@@ -330,3 +330,31 @@ async def test_delete_sold_photo_is_refused(
     assert response.json()["detail"] == "This photo has been sold and can't be deleted"
     assert await db_session.get(Photo, uuid.UUID(photo_id)) is not None
     assert sorted(p.name for p in storage_dir.rglob("*") if p.is_file()) == files_before
+
+
+async def test_upload_file_name_cannot_leave_the_event_folder(
+    async_client,
+    db_session,
+    photographer_user,
+    photographer_auth_headers,
+    monkeypatch,
+    tmp_path,
+):
+    import app.routers.photographer as photographer_router
+
+    await _seed_photographer(db_session, photographer_user)
+    event = await _seed_event(db_session, name="Uploadable Event")
+    uploads = tmp_path / "uploads"
+    monkeypatch.setattr(photographer_router, "_get_storage", lambda: LocalStorageBackend(str(uploads)))
+
+    response = await async_client.post(
+        "/api/v1/photographer/uploads",
+        headers=photographer_auth_headers,
+        data={"event_id": str(event.id)},
+        files={"files": ("../../../../outside.png", PNG_1X1, "image/png")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()[0]["file_name"] == "outside.png"
+    assert not (tmp_path / "outside.png").exists()
+    assert [p.name for p in (uploads / "originals" / str(event.id)).rglob("*.png")] == ["outside.png"]
