@@ -1,6 +1,9 @@
+import os
+import uuid
+
 import httpx
 
-from app.models.enums import OrderStatus, PhotographerStatus, PhotoStatus, PhotoTagType, PhotoVisibility
+from app.models.enums import OrderStatus, PhotographerStatus, PhotoStatus, PhotoTagType, PhotoVisibility, UserRole
 from app.models.event import Event
 from app.models.order import Order
 from app.models.photographer import Photo, Photographer, PhotoPurchase, PhotoTag
@@ -205,3 +208,137 @@ async def test_uncaptured_purchase_cannot_download_original(
 
     assert response.status_code == 403
     assert ORIGINAL_BYTES not in response.content
+
+
+# --- A photographer downloads their own original ---
+
+
+async def test_owner_downloads_own_original_unchanged(
+    async_client, db_session, photographer_user, photographer_auth_headers, monkeypatch, tmp_path
+):
+    _use_storage(monkeypatch, tmp_path)
+    _event, photo = await _seed_photo(db_session, photographer_user, tmp_path)
+
+    response = await async_client.get(
+        f"/api/v1/photographer/photos/{photo.id}/original", headers=photographer_auth_headers
+    )
+
+    assert response.status_code == 200
+    assert response.content == ORIGINAL_BYTES
+    assert response.headers["content-disposition"] == 'attachment; filename="IMG_0001.jpg"'
+    assert response.headers["cache-control"] == "private, no-store"
+
+
+async def test_original_download_keeps_non_ascii_file_name(
+    async_client, db_session, photographer_user, photographer_auth_headers, monkeypatch, tmp_path
+):
+    _use_storage(monkeypatch, tmp_path)
+    event, photo = await _seed_photo(db_session, photographer_user, tmp_path)
+    photo.storage_key_original = f"originals/{event.id}/session/Hästhopp 1.jpg"
+    await db_session.flush()
+    _write(tmp_path, photo.storage_key_original, ORIGINAL_BYTES)
+
+    response = await async_client.get(
+        f"/api/v1/photographer/photos/{photo.id}/original", headers=photographer_auth_headers
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-disposition"] == "attachment; filename*=utf-8''H%C3%A4sthopp%201.jpg"
+
+
+async def test_original_download_from_remote_storage_streams_a_temp_copy(
+    async_client, db_session, photographer_user, photographer_auth_headers, monkeypatch, tmp_path
+):
+    """A backend without local files (S3): the temp copy is sent, then deleted."""
+    import app.routers.photographer as photographer_router
+
+    copies = []
+
+    class RemoteLikeStorage(LocalStorageBackend):
+        def local_file_path(self, key):
+            return None
+
+        async def download_to_path(self, key, local_path):
+            copies.append(local_path)
+            await super().download_to_path(key, local_path)
+
+    storage_dir = tmp_path / "storage"
+    monkeypatch.setattr(photographer_router, "_get_storage", lambda: RemoteLikeStorage(str(storage_dir)))
+    _event, photo = await _seed_photo(db_session, photographer_user, storage_dir)
+
+    response = await async_client.get(
+        f"/api/v1/photographer/photos/{photo.id}/original", headers=photographer_auth_headers
+    )
+
+    assert response.status_code == 200
+    assert response.content == ORIGINAL_BYTES
+    assert len(copies) == 1
+    assert not os.path.exists(os.path.dirname(copies[0]))
+
+
+async def test_other_photographer_cannot_download_original(
+    async_client, db_session, photographer_user, make_jwt, monkeypatch, tmp_path
+):
+    _use_storage(monkeypatch, tmp_path)
+    _event, photo = await _seed_photo(db_session, photographer_user, tmp_path)
+    other_user = User(
+        **make_user(clerk_user_id="clerk_other_pg", email="other@example.com", role=UserRole.PHOTOGRAPHER)
+    )
+    db_session.add(other_user)
+    await db_session.flush()
+    db_session.add(
+        Photographer(
+            user_id=other_user.id,
+            slug="other-photographer",
+            display_name="Other Photographer",
+            status=PhotographerStatus.APPROVED,
+        )
+    )
+    await db_session.flush()
+    headers = {"Authorization": f"Bearer {make_jwt({'sub': 'clerk_other_pg', 'email': 'other@example.com'})}"}
+
+    response = await async_client.get(f"/api/v1/photographer/photos/{photo.id}/original", headers=headers)
+
+    assert response.status_code == 403
+    assert ORIGINAL_BYTES not in response.content
+
+
+async def test_original_download_needs_sign_in(async_client, db_session, photographer_user, monkeypatch, tmp_path):
+    _use_storage(monkeypatch, tmp_path)
+    _event, photo = await _seed_photo(db_session, photographer_user, tmp_path)
+
+    url = f"/api/v1/photographer/photos/{photo.id}/original"
+    # Like every signed-in route here: no Authorization header is a 422, one that isn't a session a 401
+    missing = await async_client.get(url)
+    bad_token = await async_client.get(url, headers={"Authorization": "Basic bm90OnNpZ25lZGlu"})
+
+    assert missing.status_code == 422
+    assert bad_token.status_code == 401
+    assert ORIGINAL_BYTES not in missing.content + bad_token.content
+
+
+async def test_original_download_unknown_photo_is_not_found(
+    async_client, db_session, photographer_user, photographer_auth_headers, monkeypatch, tmp_path
+):
+    _use_storage(monkeypatch, tmp_path)
+    await _seed_photo(db_session, photographer_user, tmp_path)
+
+    response = await async_client.get(
+        f"/api/v1/photographer/photos/{uuid.uuid4()}/original", headers=photographer_auth_headers
+    )
+
+    assert response.status_code == 404
+
+
+async def test_original_download_missing_file_is_not_found(
+    async_client, db_session, photographer_user, photographer_auth_headers, monkeypatch, tmp_path
+):
+    _use_storage(monkeypatch, tmp_path)
+    _event, photo = await _seed_photo(db_session, photographer_user, tmp_path)
+    (tmp_path / photo.storage_key_original).unlink()
+
+    response = await async_client.get(
+        f"/api/v1/photographer/photos/{photo.id}/original", headers=photographer_auth_headers
+    )
+
+    assert response.status_code == 404

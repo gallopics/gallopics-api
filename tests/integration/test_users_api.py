@@ -69,6 +69,36 @@ async def test_upsert_and_get_photographer_profile(async_client, auth_headers, a
     assert (await async_client.get("/api/v1/photographers/alice-lind")).status_code == 404
 
 
+async def test_public_photographer_profile_has_no_phone_or_user_id(async_client, auth_headers, admin_auth_headers):
+    created = await async_client.put(
+        "/api/v1/photographer/me",
+        json={"slug": "private-bits", "display_name": "Private Bits", "phone": "+46701234567"},
+        headers=auth_headers,
+    )
+    assert created.status_code == 200
+    profile = created.json()
+    approved = await async_client.patch(
+        f"/api/v1/admin/photographers/{profile['id']}",
+        json={"status": "approved"},
+        headers=admin_auth_headers,
+    )
+    assert approved.status_code == 200
+
+    # The photographer's own profile keeps them
+    own = (await async_client.get("/api/v1/photographer/me", headers=auth_headers)).json()
+    assert own["phone"] == "+46701234567"
+    assert own["user_id"] == profile["user_id"]
+
+    for slug_or_id in ("private-bits", profile["id"]):
+        public = await async_client.get(f"/api/v1/photographers/{slug_or_id}")
+        assert public.status_code == 200
+        data = public.json()
+        assert data["display_name"] == "Private Bits"
+        assert "phone" not in data
+        assert "user_id" not in data
+        assert "+46701234567" not in public.text
+
+
 async def test_clerk_metadata_cannot_approve_photographer(async_client, make_jwt, admin_auth_headers):
     """Approval lives in our database; only an admin can set it (Clerk metadata is user-editable)."""
     headers = {"Authorization": f"Bearer {make_jwt({'sub': 'clerk_approval', 'email': 'pg@example.com'})}"}

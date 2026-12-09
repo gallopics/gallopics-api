@@ -1,13 +1,16 @@
+import asyncio
 import uuid
 from datetime import date, datetime, timezone
 
+import httpx
 import structlog
 from dateutil.parser import parse as parse_date
 from slugify import slugify
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from tenacity import RetryError
 
-from app.exceptions import BadRequestError, NotFoundError
+from app.exceptions import BadRequestError, ExternalServiceError, NotFoundError
 from app.integrations.equipe.client import EquipeClient
 from app.integrations.equipe.normalizer import normalize_equipe_meeting
 from app.integrations.tdb.client import TDBClient
@@ -17,6 +20,9 @@ from app.models.photographer import PUBLIC_PHOTO, Photo, photo_preview_url
 from app.schemas.event import EventFilters, EventScheduleResponse
 
 logger = structlog.get_logger()
+
+# Includes the client's retries; below the admin page's 60 s wait, so the page always gets the answer
+EQUIPE_IMPORT_DEADLINE_SECONDS = 40
 
 
 class EventService:
@@ -287,16 +293,34 @@ class EventService:
         equipe_client: EquipeClient,
         meeting_id: str,
     ) -> tuple[Event, bool]:
-        raw = await equipe_client.get_meeting_schedule(meeting_id)
+        if not (meeting_id.isascii() and meeting_id.isdigit()):
+            raise BadRequestError("Equipe show id must be a number, e.g. 84011")
+        try:
+            raw = await asyncio.wait_for(
+                equipe_client.get_meeting_schedule(meeting_id), EQUIPE_IMPORT_DEADLINE_SECONDS
+            )
+        except asyncio.TimeoutError as exc:
+            logger.warning("equipe_import_timeout", meeting_id=meeting_id)
+            raise ExternalServiceError("Equipe took too long to answer, try again later") from exc
+        except (RetryError, httpx.HTTPError) as exc:
+            # The client retries; after the last try tenacity wraps the real error
+            cause = exc.last_attempt.exception() if isinstance(exc, RetryError) else exc
+            if isinstance(cause, httpx.HTTPStatusError) and cause.response.status_code == 404:
+                raise NotFoundError(f"Equipe show {meeting_id} not found") from exc
+            logger.warning("equipe_import_failed", meeting_id=meeting_id, error=str(cause))
+            raise ExternalServiceError("Could not load the show from Equipe, try again later") from exc
         normalized = normalize_equipe_meeting(raw)
         equipe_id = normalized.pop("equipe_id", None)
         if not equipe_id or not normalized.get("start_date"):
-            raise NotFoundError("Equipe meeting not found")
+            raise NotFoundError(f"Equipe show {meeting_id} not found")
 
         normalized["is_active_from_equipe"] = True
-        # Manual imports may be outside /meetings/recent; keep them active across recent-feed syncs.
-        normalized["equipe_last_seen_at"] = None
-        return await self.upsert_event_by_equipe_id(str(equipe_id), normalized)
+        # Often an older show outside /meetings/recent: the nightly sync must not deactivate it
+        normalized["is_manual_import"] = True
+        event, created = await self.upsert_event_by_equipe_id(str(equipe_id), normalized)
+        # The database fills in created_at/updated_at; load them now, the response reads them outside await
+        await self.db.refresh(event)
+        return event, created
 
     async def upsert_event_results(
         self, event_id: uuid.UUID, results: list[dict]
@@ -404,6 +428,7 @@ class EventService:
             .where(Event.equipe_id.is_not(None))
             .where(Event.equipe_last_seen_at.is_not(None))
             .where(Event.is_active_from_equipe.is_(True))
+            .where(Event.is_manual_import.is_(False))
             .where(Event.equipe_id.not_in(seen_equipe_ids))
             .where(~has_photos)
             .values(is_active_from_equipe=False)

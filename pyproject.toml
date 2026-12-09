@@ -64,3 +64,7 @@ select = ["E", "F", "I", "N", "W"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+# The watermark font
+app = ["assets/fonts/*"]
